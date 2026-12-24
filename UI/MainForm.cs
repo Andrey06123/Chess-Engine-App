@@ -190,19 +190,22 @@ public class MainForm : Form
         analysisBox.Text = "";
 
         // Progress<T> remembers the UI thread and runs this callback there.
-        IProgress<(int Depth, List<AnalysisLine> Lines)> progress =
-            new Progress<(int Depth, List<AnalysisLine> Lines)>(result =>
-            {
-                if (cts != analysisCts) return;          // from an old search
-                latestLines = result.Lines;
-                ShowAnalysis(result.Depth, depth, result.Lines);
-            });
+        IProgress<DepthResult> progress = new Progress<DepthResult>(result =>
+        {
+            if (cts != analysisCts) return;              // from an old search
+            latestLines = result.Lines;
+            ShowAnalysis(result, depth);
+        });
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
 
         try
         {
+            // The callback runs on the search thread, so it may read `copy`
+            // (the node counter) safely; Report() then hands the result to the UI.
             var lines = await Task.Run(
                 () => copy.AnalyzeTopMoves(depth, TopMoveCount, cts.Token,
-                                           (d, l) => progress.Report((d, l))),
+                    (d, l) => progress.Report(new DepthResult(d, l, copy.NodesSearched, clock.ElapsedMilliseconds))),
                 cts.Token);
 
             if (cts != analysisCts) return;              // replaced meanwhile
@@ -226,12 +229,24 @@ public class MainForm : Form
         }
     }
 
+    // One finished depth of the background search, plus how much work it took.
+    private record DepthResult(int Depth, List<AnalysisLine> Lines, long Nodes, long Milliseconds);
+
     // Example line:  1. +0.00  e2e4 e7e5 g1f3
-    private void ShowAnalysis(int depthDone, int targetDepth, List<AnalysisLine> lines)
+    private void ShowAnalysis(DepthResult result, int targetDepth)
     {
-        analysisHeader.Text = depthDone >= targetDepth
+        int depthDone = result.Depth;
+        var lines = result.Lines;
+
+        string progressText = depthDone >= targetDepth
             ? $"Analysis: depth {depthDone} (done)"
             : $"Analysis: depth {depthDone}, searching {depthDone + 1}/{targetDepth}...";
+
+        // Invariant: "0.8 s", never "0,8 s", to match the scores below.
+        double seconds = Math.Max(result.Milliseconds, 1) / 1000.0;
+        string speed = FormatCount((long)(result.Nodes / seconds));
+        analysisHeader.Text = progressText + "\n" + FormattableString.Invariant(
+            $"{FormatCount(result.Nodes)} positions in {seconds:0.0} s ({speed}/s)");
 
         var text = new StringBuilder();
         for (int i = 0; i < lines.Count; i++)
@@ -243,6 +258,14 @@ public class MainForm : Form
             text.AppendLine(lines.Count == 1 ? "(only 1 legal move)" : $"(only {lines.Count} legal moves)");
         analysisBox.Text = text.ToString();
     }
+
+    // 1234 -> "1.2k", 3456789 -> "3.5M"
+    private static string FormatCount(long n) => n switch
+    {
+        >= 1_000_000 => FormattableString.Invariant($"{n / 1_000_000.0:0.0}M"),
+        >= 1_000 => FormattableString.Invariant($"{n / 1_000.0:0.0}k"),
+        _ => n.ToString(),
+    };
 
     // ---------------- engine move ----------------
     //
