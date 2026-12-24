@@ -219,14 +219,16 @@ public partial class Board
         int startRank = WhiteToMove ? 1 : 6;
         int nextRank = rank + direction;
 
-        if (nextRank < 0 || nextRank > 7) return count;   // no promotion yet
+        if (nextRank < 0 || nextRank > 7) return count;   // can't happen: pawns promote
+        bool promotes = nextRank == (WhiteToMove ? 7 : 0);
 
-        // Forward moves
-        if (!capturesOnly && squares[Index(file, nextRank)] == '.')
+        // Forward moves. In the quiescence search (capturesOnly) a promotion
+        // still counts as "noisy": it changes the material a lot.
+        if (squares[Index(file, nextRank)] == '.' && (!capturesOnly || promotes))
         {
-            moves[count++] = Move(from, Index(file, nextRank));
+            count = AddPawnMove(moves, count, from, Index(file, nextRank), promotes, capturesOnly);
 
-            if (rank == startRank && squares[Index(file, rank + 2 * direction)] == '.')
+            if (!capturesOnly && rank == startRank && squares[Index(file, rank + 2 * direction)] == '.')
                 moves[count++] = Move(from, Index(file, rank + 2 * direction));
         }
 
@@ -238,8 +240,27 @@ public partial class Board
 
             int to = Index(targetFile, nextRank);
             if (IsEnemyPiece(squares[to]) || to == enPassantSquare)   // normal or en passant capture
-                moves[count++] = Move(from, to);
+                count = AddPawnMove(moves, count, from, to, promotes, capturesOnly);
         }
+        return count;
+    }
+
+    // A pawn move onto the last rank becomes four moves: =Q, =R, =B, =N.
+    // The quiescence search (queenOnly) only looks at the queen: the
+    // under-promotions almost never matter there and would cost time.
+    private static int AddPawnMove(int[] moves, int count, int from, int to, bool promotes, bool queenOnly)
+    {
+        if (!promotes)
+        {
+            moves[count++] = Move(from, to);
+            return count;
+        }
+
+        moves[count++] = Move(from, to, PromoteQueen);
+        if (queenOnly) return count;
+        moves[count++] = Move(from, to, PromoteRook);
+        moves[count++] = Move(from, to, PromoteBishop);
+        moves[count++] = Move(from, to, PromoteKnight);
         return count;
     }
 

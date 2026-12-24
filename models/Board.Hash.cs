@@ -49,11 +49,12 @@ public partial class Board
         return h;
     }
 
-    // A piece moves (and maybe captures on capturedSquare, which is only
+    // A piece leaves `from`, `placed` arrives on `to` (a different piece only for
+    // promotions), maybe a piece is captured on capturedSquare (only
     // different from `to` for en passant), and the side to move changes.
-    private void UpdateHash(char piece, int from, int to, char captured, int capturedSquare)
+    private void UpdateHash(char piece, char placed, int from, int to, char captured, int capturedSquare)
     {
-        hash ^= Key(piece, from) ^ Key(piece, to) ^ BlackToMoveKey;
+        hash ^= Key(piece, from) ^ Key(placed, to) ^ BlackToMoveKey;
         if (captured != '.') hash ^= Key(captured, capturedSquare);
     }
 }

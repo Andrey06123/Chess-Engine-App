@@ -106,6 +106,46 @@ public class BoardControl : Control
         return Board.Index(file, rank);
     }
 
+    // ---------- promotion ----------
+
+    // Pops up when a pawn reaches the last rank, so the user picks the new piece.
+    private readonly ContextMenuStrip promotionMenu = new()
+    {
+        ShowImageMargin = false,
+        Font = new Font("Segoe UI Symbol", 13f),
+    };
+
+    private static readonly Dictionary<char, string> PieceNames = new()
+    {
+        ['q'] = "Queen", ['r'] = "Rook", ['b'] = "Bishop", ['n'] = "Knight",
+    };
+
+    private void ShowPromotionMenu(List<string> choices, Point location)
+    {
+        bool white = position!.WhiteToMove;
+        promotionMenu.Items.Clear();
+
+        foreach (string move in choices)                  // queen first
+        {
+            char letter = move[4];                        // "e7e8q" -> 'q'
+            var (solid, outline) = Glyphs[char.ToUpper(letter)];
+            var item = new ToolStripMenuItem($"{(white ? outline : solid)}  {PieceNames[letter]}");
+            item.Click += (_, _) =>
+            {
+                ClearSelection();
+                MoveChosen?.Invoke(move);
+            };
+            promotionMenu.Items.Add(item);
+        }
+        promotionMenu.Show(this, location);               // closing it without a choice cancels
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) promotionMenu.Dispose();
+        base.Dispose(disposing);
+    }
+
     // ---------- mouse ----------
 
     // First click selects one of your pieces; second click on a highlighted
@@ -118,11 +158,18 @@ public class BoardControl : Control
         int square = SquareAt(e.Location);
         if (square < 0) { ClearSelection(); return; }
 
-        string? move = targets.FirstOrDefault(m => Board.ParseSquare(m[2..4]) == square);
-        if (move != null)
+        // Moves of the selected piece that end on the clicked square.
+        // Usually one; four for a promotion (e7e8q, e7e8r, e7e8b, e7e8n).
+        var choices = targets.Where(m => Board.ParseSquare(m[2..4]) == square).ToList();
+        if (choices.Count == 1)
         {
             ClearSelection();
-            MoveChosen?.Invoke(move);
+            MoveChosen?.Invoke(choices[0]);
+            return;
+        }
+        if (choices.Count > 1)
+        {
+            ShowPromotionMenu(choices, e.Location);
             return;
         }
 
@@ -194,9 +241,9 @@ public class BoardControl : Control
         using var dot = new SolidBrush(TargetMark);
         using var ring = new Pen(TargetMark, Math.Max(2f, SquareSize / 12f));
 
-        foreach (var move in targets)
+        // Distinct: the four promotion moves share one target square.
+        foreach (int to in targets.Select(m => Board.ParseSquare(m[2..4])).Distinct())
         {
-            int to = Board.ParseSquare(move[2..4]);
             var rect = SquareRect(to);
 
             if (position!.PieceAt(to) == '.')

@@ -146,11 +146,28 @@ public partial class Board
     public static string SquareName(int square) =>
         $"{(char)('a' + square % 8)}{square / 8 + 1}";
 
-    private static int Move(int from, int to) => from | (to << 6);
+    // Bits 0-5: from, bits 6-11: to, bits 12-14: promotion piece (0 = none).
+    private const int PromoteKnight = 1, PromoteBishop = 2, PromoteRook = 3, PromoteQueen = 4;
+    private const string PromotionLetters = " nbrq";       // index = promotion code
+
+    private static int Move(int from, int to, int promotion = 0) => from | (to << 6) | (promotion << 12);
     private static int From(int move) => move & 63;
     private static int To(int move) => (move >> 6) & 63;
+    private static int Promotion(int move) => move >> 12;
 
-    private static string MoveName(int move) => SquareName(From(move)) + SquareName(To(move));
+    // The piece a promotion move creates, in the mover's colour.
+    private static char PromotedPiece(int move, bool white)
+    {
+        char piece = PromotionLetters[Promotion(move)];
+        return white ? char.ToUpper(piece) : piece;
+    }
+
+    // "e2e4", or "e7e8q" for a promotion (the same notation chess GUIs use).
+    private static string MoveName(int move)
+    {
+        string name = SquareName(From(move)) + SquareName(To(move));
+        return Promotion(move) == 0 ? name : name + PromotionLetters[Promotion(move)];
+    }
 
     private static List<string> MoveNames(IEnumerable<int> moves) => moves.Select(MoveName).ToList();
 
@@ -203,9 +220,14 @@ public partial class Board
 
     public string? LastMove => history.Count > 0 ? MoveName(history[^1].Move) : null;
 
+    // "e2e4", "e1g1" (castling), "e7e8q" (promotion). A promotion written
+    // without the piece letter ("e7e8") promotes to a queen.
     public bool MakeMove(string move)
     {
-        int wanted = LegalMoves().FirstOrDefault(m => MoveName(m) == move, NoMove);
+        var legal = LegalMoves();
+        int wanted = legal.FirstOrDefault(m => MoveName(m) == move, NoMove);
+        if (wanted == NoMove && move.Length == 4)
+            wanted = legal.FirstOrDefault(m => MoveName(m) == move + "q", NoMove);
         if (wanted == NoMove) return false;
 
         history.Add((wanted, Play(wanted)));
@@ -237,12 +259,15 @@ public partial class Board
 
         var undo = new UndoInfo(captured, castlingRights, enPassantSquare, hash);
 
+        // Promotion: a different piece arrives than the pawn that left.
+        char placed = Promotion(move) != 0 ? PromotedPiece(move, WhiteToMove) : piece;
+
         squares[capturedSquare] = '.';
-        squares[to] = piece;
+        squares[to] = placed;
         squares[from] = '.';
         if (piece == 'K') whiteKing = to;
         else if (piece == 'k') blackKing = to;
-        UpdateHash(piece, from, to, captured, capturedSquare);
+        UpdateHash(piece, placed, from, to, captured, capturedSquare);
 
         if (IsCastling(piece, from, to))              // the rook jumps over the king
         {
@@ -271,7 +296,10 @@ public partial class Board
     private void Undo(int move, UndoInfo undo)
     {
         int from = From(move), to = To(move);
-        char piece = squares[to];
+
+        // After a promotion a queen (etc.) stands on `to`, but a pawn goes back.
+        // WhiteToMove is still the opponent's turn here, so the mover is !WhiteToMove.
+        char piece = Promotion(move) != 0 ? (WhiteToMove ? 'p' : 'P') : squares[to];
 
         squares[from] = piece;
         if (IsEnPassant(piece, from, to, undo.EnPassant))

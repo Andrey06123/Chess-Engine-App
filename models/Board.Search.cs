@@ -44,7 +44,7 @@ public partial class Board
     // Alpha-beta is fastest when the best move is searched first: then every
     // other move is refuted quickly. Order used here:
     //   1. the hash move: the best move found earlier in this same position
-    //   2. captures, most valuable victim first (MVV-LVA)
+    //   2. captures and promotions, most valuable victim first (MVV-LVA)
     //   3. killer moves: quiet moves that caused a cutoff at this ply before
     //   4. other quiet moves, by history score
     // Ordering only changes the SPEED. The scores stay exactly the same.
@@ -104,8 +104,10 @@ public partial class Board
         char victim = squares[To(move)];
         if (IsEnPassant(squares[From(move)], From(move), To(move), enPassantSquare))
             victim = 'p';                             // en passant captures a pawn
-        if (victim != '.')
-            return 1_000_000 + PieceValue(victim) * 1024 - PieceValue(squares[From(move)]);
+        // Captures and promotions first: biggest gain (victim + new piece) first.
+        int gain = PieceValue(victim) + PieceValue(PromotionLetters[Promotion(move)]);
+        if (gain > 0)
+            return 1_000_000 + gain * 1024 - PieceValue(squares[From(move)]);
 
         if (move == killers[ply, 0]) return 900_000;
         if (move == killers[ply, 1]) return 800_000;
@@ -184,7 +186,8 @@ public partial class Board
                 if (score >= beta)                    // cut: opponent avoids this line
                 {
                     StoreHashMove(positionKey, move);
-                    if (undo.Captured == '.') RecordQuietCutoff(move, ply, depth);
+                    if (undo.Captured == '.' && Promotion(move) == 0)   // quiet moves only
+                        RecordQuietCutoff(move, ply, depth);
                     return (beta, NoLine);
                 }
 
