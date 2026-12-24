@@ -170,7 +170,7 @@ public partial class Board
         for (int i = 0; i < count; i++)
         {
             int move = moves[i];
-            char captured = Play(move);
+            var undo = Play(move);
             try
             {
                 if (MoverInCheck()) continue;         // illegal; `finally` still undoes it
@@ -182,7 +182,7 @@ public partial class Board
                 if (score >= beta)                    // cut: opponent avoids this line
                 {
                     StoreHashMove(positionKey, move);
-                    if (captured == '.') RecordQuietCutoff(move, ply, depth);
+                    if (undo.Captured == '.') RecordQuietCutoff(move, ply, depth);
                     return (beta, NoLine);
                 }
 
@@ -195,7 +195,7 @@ public partial class Board
             }
             finally
             {
-                Undo(move, captured);
+                Undo(move, undo);
             }
         }
 
@@ -237,7 +237,7 @@ public partial class Board
         for (int i = 0; i < count; i++)
         {
             int move = moves[i];
-            char captured = Play(move);
+            var undo = Play(move);
             try
             {
                 if (MoverInCheck()) continue;
@@ -248,7 +248,7 @@ public partial class Board
             }
             finally
             {
-                Undo(move, captured);
+                Undo(move, undo);
             }
         }
         return alpha;
@@ -313,7 +313,7 @@ public partial class Board
             {
                 int alpha = top.Count < count ? -Infinity : top[^1].Score;
 
-                char captured = Play(move);
+                var undo = Play(move);
                 int childScore;
                 int[] childLine;
                 try
@@ -322,7 +322,7 @@ public partial class Board
                 }
                 finally
                 {
-                    Undo(move, captured);
+                    Undo(move, undo);
                 }
 
                 int score = -childScore;

@@ -217,9 +217,9 @@ public partial class Board
 
         for (int i = 0; i < count; i++)
         {
-            char captured = Play(buffer[i]);
+            var undo = Play(buffer[i]);
             if (!MoverInCheck()) legal.Add(buffer[i]);
-            Undo(buffer[i], captured);
+            Undo(buffer[i], undo);
         }
         return legal;
     }
@@ -233,9 +233,9 @@ public partial class Board
 
         for (int i = 0; i < count; i++)
         {
-            char captured = Play(buffer[i]);
+            var undo = Play(buffer[i]);
             bool legal = !MoverInCheck();
-            Undo(buffer[i], captured);
+            Undo(buffer[i], undo);
             if (legal) return true;
         }
         return false;
