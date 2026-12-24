@@ -1,39 +1,12 @@
-﻿var board = new Board();
+﻿namespace ChessEngine;
 
-while (true)
+internal static class Program
 {
-    board.Print();
-
-    if (board.GenerateMoves().Count == 0)
+    // WinForms needs the UI thread to be a "single-threaded apartment".
+    [STAThread]
+    private static void Main()
     {
-        Console.WriteLine(board.InCheck() ? "Checkmate!" : "Stalemate!");
-        break;
+        ApplicationConfiguration.Initialize();   // high-DPI, visual styles, default font
+        Application.Run(new MainForm());          // shows the window and runs the message loop
     }
-
-    if (!board.WhiteToMove)
-    {
-        var (score, line) = board.FindBestLine(4);
-        Console.WriteLine($"Engine plays {line[0]}  (score {score / 100.0:+0.00;-0.00;0.00} for Black, " +
-                          $"expected line: {string.Join(" ", line)})");
-        board.MakeMove(line[0]);
-        continue;
-    }
-
-    var top = board.AnalyzeTopMoves(3);       // depth 3 keeps the console quick
-    for (int i = 0; i < top.Count; i++)
-        Console.WriteLine($"{i + 1}. {ScoreText.Format(top[i].Score)}  {string.Join(" ", top[i].Moves)}");
-
-    Console.Write("Your move: ");
-    string? input = Console.ReadLine();
-    if (input is null || input == "quit") break;
-
-    if (input == "undo")                      // take back the engine's reply and your move
-    {
-        board.UndoMove();
-        board.UndoMove();
-        continue;
-    }
-
-    if (!board.MakeMove(input))
-        Console.WriteLine("Illegal move");
 }
