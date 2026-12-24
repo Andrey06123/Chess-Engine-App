@@ -17,6 +17,43 @@ public class Board
         }
     }
 
+    // Copy constructor, used by Clone().
+    private Board(Board other)
+    {
+        Array.Copy(other.squares, squares, squares.Length);
+        WhiteToMove = other.WhiteToMove;
+        history.AddRange(other.history);
+    }
+
+    // An independent copy: changing the copy never changes this board.
+    // The UI hands a copy to the background search for exactly that reason.
+    public Board Clone() => new Board(this);
+
+    // Read-only access for the UI: the piece on a square ('.' = empty).
+    public char PieceAt(int square) => squares[square];
+
+    // Every move played with MakeMove, plus what it captured, so it can be undone.
+    private readonly List<(string Move, char Captured)> history = new();
+
+    public int MoveCount => history.Count;
+
+    public string? LastMove => history.Count > 0 ? history[^1].Move : null;
+
+    // Takes back the last move made with MakeMove. Returns false if there is none.
+    public bool UndoMove()
+    {
+        if (history.Count == 0) return false;
+
+        var (move, captured) = history[^1];
+        history.RemoveAt(history.Count - 1);
+        Undo(move, captured);
+        return true;
+    }
+
+    // Legal moves of the piece on one square (used to highlight targets).
+    public List<string> MovesFrom(int square) =>
+        GenerateMoves().Where(m => ParseSquare(m[0..2]) == square).ToList();
+
     public static int Index(int file, int rank) => rank * 8 + file;
 
     public void Print()
@@ -44,7 +81,8 @@ public class Board
     public bool MakeMove(string move)
     {
         if (!GenerateMoves().Contains(move)) return false;
-        Play(move);
+        char captured = Play(move);
+        history.Add((move, captured));
         return true;
     }
 

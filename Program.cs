@@ -23,6 +23,13 @@ while (true)
     string? input = Console.ReadLine();
     if (input is null || input == "quit") break;
 
+    if (input == "undo")                      // take back the engine's reply and your move
+    {
+        board.UndoMove();
+        board.UndoMove();
+        continue;
+    }
+
     if (!board.MakeMove(input))
         Console.WriteLine("Illegal move");
 }
