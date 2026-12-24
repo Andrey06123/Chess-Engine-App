@@ -238,19 +238,29 @@ public class Board
 
         foreach (char piece in squares)
         {
-            int value = char.ToUpper(piece) switch
-            {
-                'P' => 100,
-                'N' => 320,
-                'B' => 330,
-                'R' => 500,
-                'Q' => 900,
-                _   => 0      // king or empty
-            };
+            int value = PieceValue(piece);
             score += char.IsUpper(piece) ? value : -value;
         }
         return WhiteToMove ? score : -score;
     }
+
+    private static int PieceValue(char piece) => char.ToUpper(piece) switch
+    {
+        'P' => 100,
+        'N' => 320,
+        'B' => 330,
+        'R' => 500,
+        'Q' => 900,
+        _   => 0      // king or empty
+    };
+
+    // Move ordering: alpha-beta cuts more when good moves are tried first.
+    // Captures first, the most valuable victim first; between equal victims,
+    // the cheapest attacker first ("MVV-LVA"). Quiet moves keep their order.
+    private List<string> OrderMoves(List<string> moves) =>
+        moves.OrderByDescending(m => PieceValue(squares[ParseSquare(m[2..4])]))
+             .ThenBy(m => PieceValue(squares[ParseSquare(m[0..2])]))
+             .ToList();
 
     // Mate scores are counted from the root: being mated "now" (at the root)
     // is -MateScore, being mated after `ply` half-moves is -MateScore + ply.
@@ -265,6 +275,10 @@ public class Board
     // ply = how many half-moves we are away from the root position.
     private (int Score, List<string> Line) Search(int depth, int ply, int alpha, int beta)
     {
+        // Stop quickly when the caller cancels. The exception unwinds the
+        // whole search; the try/finally below still undoes every move.
+        cancelToken.ThrowIfCancellationRequested();
+
         var moves = GenerateMoves();
 
         if (moves.Count == 0)                         // checkmate or stalemate
@@ -275,11 +289,9 @@ public class Board
 
         var bestLine = new List<string>();
 
-        foreach (var move in moves)
+        foreach (var move in OrderMoves(moves))
         {
-            char captured = Play(move);
-            var (childScore, childLine) = Search(depth - 1, ply + 1, -beta, -alpha);
-            Undo(move, captured);
+            var (childScore, childLine) = SearchMove(move, depth - 1, ply + 1, -beta, -alpha);
             int score = -childScore;
 
             if (score >= beta)                        // cut: opponent avoids this line
@@ -294,10 +306,95 @@ public class Board
         return (alpha, bestLine);
     }
 
+    // Plays a move, searches the position after it, and always takes the move
+    // back, even if the search was cancelled. The score returned is from the
+    // opponent's point of view (the side to move after `move`).
+    private (int Score, List<string> Line) SearchMove(string move, int depth, int ply, int alpha, int beta)
+    {
+        char captured = Play(move);
+        try
+        {
+            return Search(depth, ply, alpha, beta);
+        }
+        finally
+        {
+            Undo(move, captured);
+        }
+    }
+
+    private CancellationToken cancelToken;
+
     // Best score (side to move's point of view) and the principal variation.
-    public (int Score, List<string> Line) FindBestLine(int depth) =>
-        Search(depth, 0, -Infinity, Infinity);
+    public (int Score, List<string> Line) FindBestLine(int depth, CancellationToken token = default)
+    {
+        cancelToken = token;
+        return Search(depth, 0, -Infinity, Infinity);
+    }
 
     public string FindBestMove(int depth) =>
         FindBestLine(depth).Line.FirstOrDefault() ?? "";
+
+    // The `count` best root moves, each with an EXACT score and its full line.
+    //
+    // Why one alpha-beta search is not enough: after the best move is found,
+    // alpha-beta only proves "this other move is no better than alpha" and
+    // stops. Those moves get an upper bound, not a score, and no line.
+    //
+    // Solution ("multi-PV"): search every root move separately with the window
+    // (alpha = score of the current N-th best move, beta = +infinity).
+    //  - beta is +infinity, so a root move can never fail high: a result above
+    //    alpha is always the exact score.
+    //  - a result <= alpha means "not better than our N-th best": it is only
+    //    a bound, but we don't need its exact value, it is not in the top N.
+    // Until we have N moves, alpha is -infinity, so the first N moves always
+    // get exact scores. Each move that enters the top N pushes out the worst.
+    //
+    // Iterative deepening: we search depth 1, 2, ... up to `depth`. After each
+    // depth the root moves are re-sorted by score, so the next, deeper search
+    // tries the best ones first (good moves first = a higher alpha sooner =
+    // more cutoffs). `onDepthDone` reports each finished depth, so a UI can
+    // show results while the deeper search is still running.
+    //
+    // Scores in the result are from WHITE's point of view, in centipawns.
+    // With fewer than `count` legal moves the list is shorter; it is empty
+    // in checkmate or stalemate.
+    // Cancelling the token throws OperationCanceledException.
+    public List<AnalysisLine> AnalyzeTopMoves(int depth, int count = 3,
+        CancellationToken token = default,
+        Action<int, List<AnalysisLine>>? onDepthDone = null)
+    {
+        cancelToken = token;
+        var rootMoves = OrderMoves(GenerateMoves());
+        var result = new List<AnalysisLine>();
+
+        for (int d = 1; d <= depth; d++)
+        {
+            var top = new List<(int Score, List<string> Line)>();   // best first
+            var scores = new Dictionary<string, int>();             // for re-sorting
+
+            foreach (var move in rootMoves)
+            {
+                int alpha = top.Count < count ? -Infinity : top[^1].Score;
+
+                var (childScore, childLine) = SearchMove(move, d - 1, 1, -Infinity, -alpha);
+                int score = -childScore;
+                scores[move] = score;
+
+                if (score > alpha)                   // exact score: enters the top N
+                {
+                    int index = top.FindIndex(t => t.Score < score);
+                    if (index < 0) index = top.Count;
+                    top.Insert(index, (score, [move, .. childLine]));
+                    if (top.Count > count) top.RemoveAt(count);
+                }
+            }
+
+            rootMoves = rootMoves.OrderByDescending(m => scores[m]).ToList();
+
+            result = top.Select(t => new AnalysisLine(WhiteToMove ? t.Score : -t.Score, t.Line))
+                        .ToList();
+            onDepthDone?.Invoke(d, result);
+        }
+        return result;
+    }
 }

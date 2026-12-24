@@ -19,6 +19,10 @@ while (true)
         continue;
     }
 
+    var top = board.AnalyzeTopMoves(3);       // depth 3 keeps the console quick
+    for (int i = 0; i < top.Count; i++)
+        Console.WriteLine($"{i + 1}. {ScoreText.Format(top[i].Score)}  {string.Join(" ", top[i].Moves)}");
+
     Console.Write("Your move: ");
     string? input = Console.ReadLine();
     if (input is null || input == "quit") break;
