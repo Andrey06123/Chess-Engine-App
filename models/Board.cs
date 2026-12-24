@@ -3,6 +3,7 @@
 //   Board.MoveGen.cs  move generation and attack detection
 //   Board.Eval.cs     evaluation
 //   Board.Search.cs   search and analysis
+//   Board.Hash.cs     Zobrist hash of the position (used for move ordering)
 //
 // Inside the engine a move is an int: from | (to << 6).  "e2e4" = 12 | (28 << 6).
 // Ints are much faster than strings: no allocation, no parsing. Strings like
@@ -33,6 +34,7 @@ public partial class Board
 
         whiteKing = Index(4, 0);           // e1
         blackKing = Index(4, 7);           // e8
+        hash = ComputeHash();
     }
 
     // Copy constructor, used by Clone().
@@ -42,6 +44,7 @@ public partial class Board
         WhiteToMove = other.WhiteToMove;
         whiteKing = other.whiteKing;
         blackKing = other.blackKing;
+        hash = other.hash;
         history.AddRange(other.history);
     }
 
@@ -153,6 +156,7 @@ public partial class Board
         if (piece == 'K') whiteKing = to;
         else if (piece == 'k') blackKing = to;
 
+        UpdateHash(piece, from, to, captured);
         WhiteToMove = !WhiteToMove;
         return captured;
     }
@@ -167,6 +171,7 @@ public partial class Board
         if (piece == 'K') whiteKing = from;
         else if (piece == 'k') blackKing = from;
 
+        UpdateHash(piece, from, to, captured);
         WhiteToMove = !WhiteToMove;
     }
 }

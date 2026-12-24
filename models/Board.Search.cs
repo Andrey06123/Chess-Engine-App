@@ -33,21 +33,89 @@ public partial class Board
             moveBuffers = new int[MaxPly + 1][];
             for (int i = 0; i < moveBuffers.Length; i++) moveBuffers[i] = new int[256];
         }
+        hashMoveKeys ??= new ulong[HashTableSize];
+        hashMoves ??= new int[HashTableSize];
+        Array.Clear(killers);
+        Array.Clear(historyScores);
     }
 
     // ---------------- move ordering ----------------
+    //
+    // Alpha-beta is fastest when the best move is searched first: then every
+    // other move is refuted quickly. Order used here:
+    //   1. the hash move: the best move found earlier in this same position
+    //   2. captures, most valuable victim first (MVV-LVA)
+    //   3. killer moves: quiet moves that caused a cutoff at this ply before
+    //   4. other quiet moves, by history score
+    // Ordering only changes the SPEED. The scores stay exactly the same.
 
-    // Captures first, the most valuable victim first; between equal victims,
-    // the cheapest attacker first ("MVV-LVA").
-    private int MoveOrderKey(int move) =>
-        PieceValue(squares[To(move)]) * 1024 - PieceValue(squares[From(move)]);
+    // Hash move table: position hash -> best move found there.
+    // With iterative deepening, the depth-5 search finds the depth-4 best move
+    // here and tries it first, in every position of the tree, not only the root.
+    // (A full "transposition table" also stores scores and reuses them. We keep
+    // it to moves only: simpler, and analysis lines are never cut short.)
+    private const int HashTableBits = 18;
+    private const int HashTableSize = 1 << HashTableBits;    // 262,144 entries
+    private ulong[]? hashMoveKeys;
+    private int[]? hashMoves;
+
+    private int ProbeHashMove()
+    {
+        int index = (int)(hash & (HashTableSize - 1));
+        return hashMoveKeys![index] == hash ? hashMoves![index] : NoMove;
+    }
+
+    private void StoreHashMove(ulong positionKey, int move)
+    {
+        int index = (int)(positionKey & (HashTableSize - 1));
+        hashMoveKeys![index] = positionKey;
+        hashMoves![index] = move;
+    }
+
+    // "a1a1" can never be a real move, so 0 means "no move".
+    private const int NoMove = 0;
+
+    // Killer moves: two quiet moves per ply that recently caused a cutoff.
+    // A move that refutes one line often refutes its sibling lines too.
+    private readonly int[,] killers = new int[MaxPly + 1, 2];
+
+    // History: how often each quiet move (from, to) caused a cutoff anywhere,
+    // weighted by depth. A move is an int below 4096, so it is the index.
+    private readonly int[] historyScores = new int[64 * 64];
+    private const int HistoryLimit = 500_000;                // stays below killer keys
+
+    private void RecordQuietCutoff(int move, int ply, int depth)
+    {
+        if (killers[ply, 0] != move)
+        {
+            killers[ply, 1] = killers[ply, 0];
+            killers[ply, 0] = move;
+        }
+
+        historyScores[move] += depth * depth;
+        if (historyScores[move] > HistoryLimit)              // keep numbers small
+            for (int i = 0; i < historyScores.Length; i++) historyScores[i] /= 2;
+    }
+
+    private int MoveOrderKey(int move, int ply, int hashMove)
+    {
+        if (move == hashMove) return 10_000_000;
+
+        char victim = squares[To(move)];
+        if (victim != '.')
+            return 1_000_000 + PieceValue(victim) * 1024 - PieceValue(squares[From(move)]);
+
+        if (move == killers[ply, 0]) return 900_000;
+        if (move == killers[ply, 1]) return 800_000;
+        return historyScores[move];
+    }
 
     // Sorts the first `count` moves, biggest key first. Insertion sort is
     // simple and fast for ~40 moves, and stable: equal keys keep their order.
-    private void OrderMoves(int[] moves, int count)
+    private void OrderMoves(int[] moves, int count, int ply, int hashMove)
     {
         for (int i = 0; i < count; i++)
-            orderKeys[i] = MoveOrderKey(moves[i]);
+            orderKeys[i] = MoveOrderKey(moves[i], ply, hashMove);
 
         for (int i = 1; i < count; i++)
         {
@@ -89,11 +157,14 @@ public partial class Board
         if (depth <= 0)
             return (Quiesce(ply, alpha, beta), NoLine);
 
+        ulong positionKey = hash;                     // `hash` changes while we try moves
+
         int[] moves = moveBuffers![ply];
         int count = GeneratePseudoMoves(moves);
-        OrderMoves(moves, count);
+        OrderMoves(moves, count, ply, ProbeHashMove());
 
         int[] bestLine = NoLine;
+        int bestMove = NoMove;
         int legalMoves = 0;
 
         for (int i = 0; i < count; i++)
@@ -109,11 +180,16 @@ public partial class Board
                 int score = -childScore;
 
                 if (score >= beta)                    // cut: opponent avoids this line
+                {
+                    StoreHashMove(positionKey, move);
+                    if (captured == '.') RecordQuietCutoff(move, ply, depth);
                     return (beta, NoLine);
+                }
 
                 if (score > alpha)                    // new best move: keep its line
                 {
                     alpha = score;
+                    bestMove = move;
                     bestLine = [move, .. childLine];
                 }
             }
@@ -126,6 +202,7 @@ public partial class Board
         if (legalMoves == 0)                          // checkmate or stalemate
             return (NoMovesScore(ply), NoLine);
 
+        if (bestMove != NoMove) StoreHashMove(positionKey, bestMove);
         return (alpha, bestLine);
     }
 
@@ -155,7 +232,7 @@ public partial class Board
 
         int[] moves = moveBuffers![ply];
         int count = GeneratePseudoMoves(moves, capturesOnly: true);
-        OrderMoves(moves, count);                     // biggest victims first
+        OrderMoves(moves, count, ply, NoMove);        // biggest victims first
 
         for (int i = 0; i < count; i++)
         {
@@ -222,7 +299,7 @@ public partial class Board
         PrepareSearch(token);
 
         int[] ordered = LegalMoves().ToArray();
-        OrderMoves(ordered, ordered.Length);
+        OrderMoves(ordered, ordered.Length, 0, NoMove);
         List<int> rootMoves = ordered.ToList();
 
         var result = new List<AnalysisLine>();
