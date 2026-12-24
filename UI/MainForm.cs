@@ -1,11 +1,14 @@
+using System.Text;
+
 namespace ChessEngine;
 
 // The main window. It is built in code (no designer file), so everything
 // the window contains is visible right here.
 // Rule for this project: chess logic lives in models/ (Board), never in UI/.
+// This class only decides WHEN to call the engine and shows the results.
 public class MainForm : Form
 {
-    private const int EngineDepth = 4;   // replaced by the depth selector in step 8
+    private const int TopMoveCount = 3;
 
     private Board board = new();
 
@@ -16,6 +19,14 @@ public class MainForm : Form
     private readonly Button flipButton = new() { Text = "Flip board", AutoSize = true };
     private readonly Button engineMoveButton = new() { Text = "Engine move", AutoSize = true };
 
+    private readonly NumericUpDown depthSelector = new()
+    {
+        Minimum = 1,
+        Maximum = 8,
+        Value = 4,
+        Width = 60,
+    };
+
     private readonly Label statusLabel = new()
     {
         AutoSize = true,
@@ -23,13 +34,32 @@ public class MainForm : Form
         Margin = new Padding(3, 10, 3, 6),
     };
 
-    // Right-hand column: buttons, status and (later) the analysis.
+    private readonly Label analysisHeader = new() { AutoSize = true, Margin = new Padding(3, 6, 3, 3) };
+
+    private readonly TextBox analysisBox = new()
+    {
+        Dock = DockStyle.Fill,
+        Multiline = true,
+        ReadOnly = true,
+        WordWrap = true,
+        ScrollBars = ScrollBars.Vertical,
+        Font = new Font("Consolas", 11f),
+        BackColor = SystemColors.Window,
+    };
+
+    // Right-hand column: buttons, depth, status and the analysis.
     private readonly TableLayoutPanel sidePanel = new()
     {
         Dock = DockStyle.Fill,
         ColumnCount = 1,
         Padding = new Padding(4, 8, 8, 8),
     };
+
+    // ----- analysis state (only touched on the UI thread) -----
+    private CancellationTokenSource? analysisCts;      // cancels the running search
+    private List<AnalysisLine> latestLines = new();    // deepest finished result so far
+    private bool analysisFinished;                     // reached the selected depth?
+    private bool engineMovePending;                    // "Engine move" waits for the search
 
     public MainForm()
     {
@@ -44,9 +74,21 @@ public class MainForm : Form
         newGameButton.Click += (_, _) => { board = new Board(); PositionChanged(); };
         undoButton.Click += (_, _) => { if (board.UndoMove()) PositionChanged(); };
         flipButton.Click += (_, _) => boardView.Flipped = !boardView.Flipped;
-        engineMoveButton.Click += OnEngineMoveClick;
+        engineMoveButton.Click += (_, _) => OnEngineMoveClick();
+        depthSelector.ValueChanged += (_, _) => StartAnalysis();   // new depth: restart
+    }
 
+    // Start the first analysis once the window is on screen.
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
         PositionChanged();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        analysisCts?.Cancel();
+        base.OnFormClosing(e);
     }
 
     private void BuildLayout()
@@ -54,11 +96,20 @@ public class MainForm : Form
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         buttons.Controls.AddRange([newGameButton, undoButton, flipButton, engineMoveButton]);
 
+        var depthRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        depthRow.Controls.Add(new Label { Text = "Depth:", AutoSize = true, Margin = new Padding(3, 7, 3, 3) });
+        depthRow.Controls.Add(depthSelector);
+
         sidePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // buttons
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // depth
         sidePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // status
-        sidePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // free space
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // analysis header
+        sidePanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // analysis lines
         sidePanel.Controls.Add(buttons, 0, 0);
-        sidePanel.Controls.Add(statusLabel, 0, 1);
+        sidePanel.Controls.Add(depthRow, 0, 1);
+        sidePanel.Controls.Add(statusLabel, 0, 2);
+        sidePanel.Controls.Add(analysisHeader, 0, 3);
+        sidePanel.Controls.Add(analysisBox, 0, 4);
 
         // Two columns: the board takes all free space, the side panel is 380 px wide.
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
@@ -80,37 +131,121 @@ public class MainForm : Form
     // Everything that must happen after the position on screen changed.
     private void PositionChanged()
     {
+        engineMovePending = false;           // a pending engine move was for the old position
         boardView.Position = board;          // also clears the selection
         statusLabel.Text = board.WhiteToMove ? "White to move" : "Black to move";
-        undoButton.Enabled = board.MoveCount > 0;
+        StartAnalysis();
     }
 
-    // The search runs on a thread-pool thread (Task.Run) and on a COPY of
-    // the board, so the window keeps responding and the shown board never
-    // changes under our feet. "await" comes back to the UI thread afterwards.
-    private async void OnEngineMoveClick(object? sender, EventArgs e)
+    // ---------------- background analysis ----------------
+    //
+    // 1. Cancel the old search (its token is checked at every node).
+    // 2. Clone the board: the search plays thousands of moves on its copy,
+    //    while the shown board stays untouched and the user can keep clicking.
+    // 3. Task.Run runs the search on a thread-pool thread, so the UI never freezes.
+    // 4. Each finished depth is sent back to the UI thread through Progress<T>.
+    // 5. Every search has its own CancellationTokenSource. Results whose source
+    //    is no longer `analysisCts` belong to an old position and are ignored.
+    private async void StartAnalysis()
     {
+        analysisCts?.Cancel();
+        var cts = new CancellationTokenSource();
+        analysisCts = cts;
+
+        latestLines = new();
+        analysisFinished = false;
+        UpdateButtons();
+
+        int depth = (int)depthSelector.Value;
         Board copy = board.Clone();
-        SetThinking(true);
+
+        analysisHeader.Text = $"Analysis: searching depth 1/{depth}...";
+        analysisBox.Text = "";
+
+        // Progress<T> remembers the UI thread and runs this callback there.
+        IProgress<(int Depth, List<AnalysisLine> Lines)> progress =
+            new Progress<(int Depth, List<AnalysisLine> Lines)>(result =>
+            {
+                if (cts != analysisCts) return;          // from an old search
+                latestLines = result.Lines;
+                ShowAnalysis(result.Depth, depth, result.Lines);
+            });
+
         try
         {
-            string move = await Task.Run(() => copy.FindBestMove(EngineDepth));
-            if (move != "") board.MakeMove(move);
+            var lines = await Task.Run(
+                () => copy.AnalyzeTopMoves(depth, TopMoveCount, cts.Token,
+                                           (d, l) => progress.Report((d, l))),
+                cts.Token);
+
+            if (cts != analysisCts) return;              // replaced meanwhile
+            latestLines = lines;
+            analysisFinished = true;
+            if (engineMovePending) PlayEngineMove();
+            else UpdateButtons();
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal: the position or depth changed and a new search took over.
+        }
+        catch (Exception ex)
+        {
+            if (cts == analysisCts) analysisBox.Text = "Search error: " + ex.Message;
         }
         finally
         {
-            SetThinking(false);
-            PositionChanged();
+            if (cts == analysisCts) analysisCts = null;  // finished: nothing left to cancel
+            cts.Dispose();
         }
     }
 
-    // While the engine thinks, nothing may change the position.
-    private void SetThinking(bool thinking)
+    // Example line:  1. +0.00  e2e4 e7e5 g1f3
+    private void ShowAnalysis(int depthDone, int targetDepth, List<AnalysisLine> lines)
     {
-        boardView.Enabled = !thinking;
-        newGameButton.Enabled = !thinking;
-        undoButton.Enabled = !thinking;
-        engineMoveButton.Enabled = !thinking;
-        if (thinking) statusLabel.Text = "Engine is thinking...";
+        analysisHeader.Text = depthDone >= targetDepth
+            ? $"Analysis: depth {depthDone} (done)"
+            : $"Analysis: depth {depthDone}, searching {depthDone + 1}/{targetDepth}...";
+
+        var text = new StringBuilder();
+        for (int i = 0; i < lines.Count; i++)
+        {
+            string score = ScoreText.Format(lines[i].Score);
+            text.AppendLine($"{i + 1}. {score,-6} {string.Join(" ", lines[i].Moves)}");
+        }
+        analysisBox.Text = text.ToString();
+    }
+
+    // ---------------- engine move ----------------
+    //
+    // The engine move comes from the analysis that is already running, so we
+    // never run two searches at once:
+    //  - analysis finished: play its best move immediately;
+    //  - still searching: remember the request and play when it finishes;
+    //  - clicked again while waiting ("Play now"): play the best move so far.
+    private void OnEngineMoveClick()
+    {
+        if (analysisFinished || (engineMovePending && latestLines.Count > 0))
+        {
+            PlayEngineMove();
+            return;
+        }
+        engineMovePending = true;
+        UpdateButtons();
+    }
+
+    private void PlayEngineMove()
+    {
+        engineMovePending = false;
+        if (latestLines.Count == 0) { UpdateButtons(); return; }
+
+        board.MakeMove(latestLines[0].Moves[0]);
+        PositionChanged();
+    }
+
+    private void UpdateButtons()
+    {
+        undoButton.Enabled = board.MoveCount > 0;
+        engineMoveButton.Text = engineMovePending ? "Play now" : "Engine move";
+        engineMoveButton.Enabled = !engineMovePending || latestLines.Count > 0;
     }
 }
