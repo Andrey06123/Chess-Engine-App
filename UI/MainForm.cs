@@ -26,6 +26,14 @@ public class MainForm : Form
 
         BuildLayout();
         boardView.Position = board;
+        boardView.MoveChosen += OnMoveChosen;
+    }
+
+    // The board control reports a legal move; the form plays it on the Board.
+    private void OnMoveChosen(string move)
+    {
+        board.MakeMove(move);
+        boardView.PositionChanged();
     }
 
     // Two columns: the board takes all free space, the side panel is 380 px wide.
