@@ -124,6 +124,7 @@ public partial class Board
         enPassantSquare = other.enPassantSquare;
         hash = other.hash;
         UseNullMovePruning = other.UseNullMovePruning;
+        UseLateMoveReductions = other.UseLateMoveReductions;
         history.AddRange(other.history);
     }
 

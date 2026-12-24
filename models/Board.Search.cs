@@ -145,6 +145,7 @@ public partial class Board
     // matter (unlike alpha-beta, which only skips lines that CAN'T matter).
     // On by default; they exist so the effect of each one can be measured.
     public bool UseNullMovePruning { get; set; } = true;
+    public bool UseLateMoveReductions { get; set; } = true;
 
     // Scores this close to MateScore mean "mate found", not material.
     private const int MateThreshold = MateScore - 1000;
@@ -221,8 +222,29 @@ public partial class Board
                 if (MoverInCheck()) continue;         // illegal; `finally` still undoes it
                 legalMoves++;
 
-                var (childScore, childLine) = Search(depth - 1, ply + 1, -beta, -alpha);
-                int score = -childScore;
+                int score;
+                int[] childLine = NoLine;
+
+                if (CanReduce(move, undo, legalMoves, depth, ply, inCheck))
+                {
+                    // ----- late move reduction -----
+                    // A late quiet move: first a cheap test with less depth and a
+                    // zero-width window: "can this move beat alpha at all?"
+                    int reduction = legalMoves > 6 && depth >= 5 ? 2 : 1;
+                    score = -Search(depth - 1 - reduction, ply + 1, -alpha - 1, -alpha).Score;
+
+                    // Surprise, it might be good: search it properly after all.
+                    if (score > alpha)
+                    {
+                        (int childScore, childLine) = Search(depth - 1, ply + 1, -beta, -alpha);
+                        score = -childScore;
+                    }
+                }
+                else
+                {
+                    (int childScore, childLine) = Search(depth - 1, ply + 1, -beta, -alpha);
+                    score = -childScore;
+                }
 
                 if (score >= beta)                    // cut: opponent avoids this line
                 {
@@ -251,6 +273,27 @@ public partial class Board
         if (bestMove != NoMove) StoreHashMove(positionKey, bestMove);
         return (alpha, bestLine);
     }
+
+    // ---------------- late move reductions ----------------
+    //
+    // Moves are ordered best-first, so the best move is usually among the
+    // first few. Moves late in the list are rarely good: search them with
+    // less depth, and only search again at full depth if one surprises us.
+    // Only "boring" moves are reduced. Never:
+    //  - the first 3 moves (hash move, best captures, ...)
+    //  - captures and promotions: they change material
+    //  - killer moves: they refuted a sibling line, so they may be strong
+    //  - moves when in check, or moves that give check: forcing lines matter
+    //  - near the leaves (depth < 3): too little depth left to take away
+    // Called after Play(move), so InCheck() means "this move gives check".
+    private bool CanReduce(int move, UndoInfo undo, int moveNumber, int depth, int ply, bool inCheck) =>
+        UseLateMoveReductions
+        && moveNumber > 3
+        && depth >= 3
+        && !inCheck
+        && undo.Captured == '.' && Promotion(move) == 0
+        && move != killers[ply, 0] && move != killers[ply, 1]
+        && !InCheck();
 
     // ---------------- quiescence search ----------------
     //
