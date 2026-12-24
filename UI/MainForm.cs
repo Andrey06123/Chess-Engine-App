@@ -19,10 +19,13 @@ public class MainForm : Form
     private readonly Button flipButton = new() { Text = "Flip board", AutoSize = true };
     private readonly Button engineMoveButton = new() { Text = "Engine move", AutoSize = true };
 
+    // Up to 30. Each extra ply costs roughly 2-4x more time, so very deep
+    // searches can take minutes; the panel shows every finished depth on the
+    // way, and "Play now" plays the best move found so far.
     private readonly NumericUpDown depthSelector = new()
     {
         Minimum = 1,
-        Maximum = 8,
+        Maximum = 30,
         Value = 4,
         Width = 60,
     };
