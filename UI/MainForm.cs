@@ -60,6 +60,7 @@ public class MainForm : Form
     private List<AnalysisLine> latestLines = new();    // deepest finished result so far
     private bool analysisFinished;                     // reached the selected depth?
     private bool engineMovePending;                    // "Engine move" waits for the search
+    private GameStatus status;                         // of the shown position
 
     public MainForm()
     {
@@ -133,8 +134,22 @@ public class MainForm : Form
     {
         engineMovePending = false;           // a pending engine move was for the old position
         boardView.Position = board;          // also clears the selection
-        statusLabel.Text = board.WhiteToMove ? "White to move" : "Black to move";
+        status = board.GetStatus();
+        statusLabel.Text = StatusText();
         StartAnalysis();
+    }
+
+    private string StatusText()
+    {
+        string side = board.WhiteToMove ? "White" : "Black";
+        string other = board.WhiteToMove ? "Black" : "White";
+        return status switch
+        {
+            GameStatus.Checkmate => $"Checkmate! {other} wins",
+            GameStatus.Stalemate => "Stalemate: draw",
+            _ when board.InCheck() => $"{side} to move: check!",
+            _ => $"{side} to move",
+        };
     }
 
     // ---------------- background analysis ----------------
@@ -154,6 +169,18 @@ public class MainForm : Form
 
         latestLines = new();
         analysisFinished = false;
+
+        if (status != GameStatus.InProgress)             // nothing to analyse
+        {
+            analysisCts = null;
+            cts.Dispose();
+            analysisHeader.Text = "Analysis";
+            analysisBox.Text = status == GameStatus.Checkmate
+                ? "Checkmate: no legal moves."
+                : "Stalemate: no legal moves, the game is a draw.";
+            UpdateButtons();
+            return;
+        }
         UpdateButtons();
 
         int depth = (int)depthSelector.Value;
@@ -212,6 +239,8 @@ public class MainForm : Form
             string score = ScoreText.Format(lines[i].Score);
             text.AppendLine($"{i + 1}. {score,-6} {string.Join(" ", lines[i].Moves)}");
         }
+        if (lines.Count < TopMoveCount)
+            text.AppendLine(lines.Count == 1 ? "(only 1 legal move)" : $"(only {lines.Count} legal moves)");
         analysisBox.Text = text.ToString();
     }
 
@@ -246,6 +275,7 @@ public class MainForm : Form
     {
         undoButton.Enabled = board.MoveCount > 0;
         engineMoveButton.Text = engineMovePending ? "Play now" : "Engine move";
-        engineMoveButton.Enabled = !engineMovePending || latestLines.Count > 0;
+        engineMoveButton.Enabled = status == GameStatus.InProgress
+                                   && (!engineMovePending || latestLines.Count > 0);
     }
 }

@@ -26,6 +26,7 @@ public class BoardControl : Control
     private static readonly Color SelectedTint = Color.FromArgb(130, 255, 255, 80);
     private static readonly Color LastMoveTint = Color.FromArgb(90, 255, 235, 60);
     private static readonly Color TargetMark = Color.FromArgb(110, 30, 30, 30);
+    private static readonly Color CheckTint = Color.FromArgb(150, 230, 40, 40);
 
     private Board? position;
     private bool flipped;
@@ -179,6 +180,11 @@ public class BoardControl : Control
         {
             using var tint = new SolidBrush(SelectedTint);
             g.FillRectangle(tint, SquareRect(selected));
+        }
+        if (position.InCheck() && position.KingSquare() is int king and >= 0)
+        {
+            using var tint = new SolidBrush(CheckTint);   // king in check (or mated): red
+            g.FillRectangle(tint, SquareRect(king));
         }
     }
 

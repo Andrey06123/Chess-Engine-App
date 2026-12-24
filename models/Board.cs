@@ -50,6 +50,16 @@ public class Board
         return true;
     }
 
+    // Is the game over, and how?
+    public GameStatus GetStatus()
+    {
+        if (GenerateMoves().Count > 0) return GameStatus.InProgress;
+        return InCheck() ? GameStatus.Checkmate : GameStatus.Stalemate;
+    }
+
+    // Square of the side to move's king (-1 if it is missing).
+    public int KingSquare() => Array.IndexOf(squares, WhiteToMove ? 'K' : 'k');
+
     // Legal moves of the piece on one square (used to highlight targets).
     public List<string> MovesFrom(int square) =>
         GenerateMoves().Where(m => ParseSquare(m[0..2]) == square).ToList();
