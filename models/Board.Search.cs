@@ -78,11 +78,18 @@ public partial class Board
         cancelToken.ThrowIfCancellationRequested();
         NodesSearched++;
 
+        if (ply >= MaxPly) return (Evaluate(), NoLine);   // safety net, never reached in practice
+
+        // Check extension: when in check, search one ply deeper. There are
+        // only a few replies to a check, so this is cheap, and it means a
+        // check at the last ply is always answered (so mates are not missed).
+        if (InCheck()) depth++;
+
+        // Depth used up: don't just evaluate, settle the captures first.
+        if (depth <= 0)
+            return (Quiesce(ply, alpha, beta), NoLine);
+
         int[] moves = moveBuffers![ply];
-
-        if (depth == 0)
-            return (HasLegalMove(moves) ? Evaluate() : NoMovesScore(ply), NoLine);
-
         int count = GeneratePseudoMoves(moves);
         OrderMoves(moves, count);
 
@@ -120,6 +127,54 @@ public partial class Board
             return (NoMovesScore(ply), NoLine);
 
         return (alpha, bestLine);
+    }
+
+    // ---------------- quiescence search ----------------
+    //
+    // The horizon effect: a plain search stops at depth 0 and evaluates. If
+    // the last move was QxP, it counts a pawn won, even if the queen is
+    // captured right after. The engine then makes silly moves to push such
+    // trouble just past its horizon.
+    //
+    // Quiescence search keeps playing CAPTURES (only captures, so it stays
+    // small) until the position is quiet, and only then trusts Evaluate().
+    //
+    // "Stand pat": the side to move is never forced to capture. So the static
+    // evaluation is a lower bound: if it already beats beta, we stop; and a
+    // capture only counts if it does better than just standing still.
+    private int Quiesce(int ply, int alpha, int beta)
+    {
+        cancelToken.ThrowIfCancellationRequested();
+        NodesSearched++;
+
+        int standPat = Evaluate();
+        if (ply >= MaxPly) return standPat;
+
+        if (standPat >= beta) return beta;
+        if (standPat > alpha) alpha = standPat;
+
+        int[] moves = moveBuffers![ply];
+        int count = GeneratePseudoMoves(moves, capturesOnly: true);
+        OrderMoves(moves, count);                     // biggest victims first
+
+        for (int i = 0; i < count; i++)
+        {
+            int move = moves[i];
+            char captured = Play(move);
+            try
+            {
+                if (MoverInCheck()) continue;
+
+                int score = -Quiesce(ply + 1, -beta, -alpha);
+                if (score >= beta) return beta;
+                if (score > alpha) alpha = score;
+            }
+            finally
+            {
+                Undo(move, captured);
+            }
+        }
+        return alpha;
     }
 
     // Best score (side to move's point of view) and the principal variation.
