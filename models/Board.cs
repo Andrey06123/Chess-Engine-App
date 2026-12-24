@@ -123,6 +123,7 @@ public partial class Board
         castlingRights = other.castlingRights;
         enPassantSquare = other.enPassantSquare;
         hash = other.hash;
+        UseNullMovePruning = other.UseNullMovePruning;
         history.AddRange(other.history);
     }
 
@@ -325,6 +326,39 @@ public partial class Board
         enPassantSquare = undo.EnPassant;
         hash = undo.Hash;
         WhiteToMove = !WhiteToMove;
+    }
+
+    // ---------------- null move (search only) ----------------
+
+    // The side to move "passes". Not a legal chess move: the search uses it
+    // to ask "what if the opponent could move twice?" (null-move pruning).
+    private (int EnPassant, ulong Hash) PlayNullMove()
+    {
+        var saved = (enPassantSquare, hash);
+        if (enPassantSquare != NoSquare)              // a pass also ends the en passant chance
+        {
+            hash ^= EnPassantKeys[enPassantSquare % 8];
+            enPassantSquare = NoSquare;
+        }
+        hash ^= BlackToMoveKey;
+        WhiteToMove = !WhiteToMove;
+        return saved;
+    }
+
+    private void UndoNullMove((int EnPassant, ulong Hash) saved)
+    {
+        enPassantSquare = saved.EnPassant;
+        hash = saved.Hash;
+        WhiteToMove = !WhiteToMove;
+    }
+
+    // Does this side have anything besides king and pawns?
+    private bool HasPieces(bool white)
+    {
+        foreach (char piece in squares)
+            if (piece != '.' && char.IsUpper(piece) == white && "NBRQnbrq".Contains(piece))
+                return true;
+        return false;
     }
 
     // ---------------- perft ----------------

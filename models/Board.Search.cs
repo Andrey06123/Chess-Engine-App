@@ -140,10 +140,20 @@ public partial class Board
     // Score of a position with no legal moves: mated, or stalemate (draw).
     private int NoMovesScore(int ply) => InCheck() ? -MateScore + ply : 0;
 
+    // ---------------- search options ----------------
+    // Switches for the pruning techniques that skip lines which PROBABLY don't
+    // matter (unlike alpha-beta, which only skips lines that CAN'T matter).
+    // On by default; they exist so the effect of each one can be measured.
+    public bool UseNullMovePruning { get; set; } = true;
+
+    // Scores this close to MateScore mean "mate found", not material.
+    private const int MateThreshold = MateScore - 1000;
+
     // Returns the score from the side to move's point of view together with
     // the principal variation (PV): the line both sides are expected to play.
     // ply = how many half-moves we are away from the root position.
-    private (int Score, int[] Line) Search(int depth, int ply, int alpha, int beta)
+    // allowNull = false right after a null move (never pass twice in a row).
+    private (int Score, int[] Line) Search(int depth, int ply, int alpha, int beta, bool allowNull = true)
     {
         // Stop quickly when the caller cancels. The exception unwinds the
         // whole search; the finally blocks still undo every move.
@@ -155,11 +165,42 @@ public partial class Board
         // Check extension: when in check, search one ply deeper. There are
         // only a few replies to a check, so this is cheap, and it means a
         // check at the last ply is always answered (so mates are not missed).
-        if (InCheck()) depth++;
+        bool inCheck = InCheck();
+        if (inCheck) depth++;
 
         // Depth used up: don't just evaluate, settle the captures first.
         if (depth <= 0)
             return (Quiesce(ply, alpha, beta), NoLine);
+
+        // ----- null-move pruning -----
+        // "Let the opponent move twice in a row. If I am STILL >= beta, my
+        // position is so good that the opponent will never allow it: stop."
+        // Passing is almost always worse than the best real move, so this is
+        // a safe bet, and the null-move search is shallow (depth - 1 - R)
+        // with a zero-width window (beta-1, beta), so it costs very little.
+        // When not to do it:
+        //  - in check: passing would be illegal (the king could be captured)
+        //  - only king and pawns left: there "zugzwang" is common, where
+        //    every move makes things worse and passing would be best, so the
+        //    "passing is worse" bet is wrong
+        //  - beta is a mate score or infinite: the cutoff would be meaningless
+        //  - right after another null move
+        if (UseNullMovePruning && allowNull && !inCheck && depth >= 3
+            && Math.Abs(beta) < MateThreshold && HasPieces(WhiteToMove))
+        {
+            int reduction = depth >= 6 ? 3 : 2;           // "R": deeper searches can afford more
+            var saved = PlayNullMove();
+            int nullScore;
+            try
+            {
+                nullScore = -Search(depth - 1 - reduction, ply + 1, -beta, -beta + 1, allowNull: false).Score;
+            }
+            finally
+            {
+                UndoNullMove(saved);
+            }
+            if (nullScore >= beta) return (beta, NoLine);
+        }
 
         ulong positionKey = hash;                     // `hash` changes while we try moves
 
