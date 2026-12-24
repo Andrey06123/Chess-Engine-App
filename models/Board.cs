@@ -70,7 +70,8 @@ public partial class Board
     // Sets up any position from FEN, the standard text format, e.g.
     //   "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
     //   1. pieces, rank 8 first, digits = empty squares   2. side to move
-    //   3. castling rights   4. en passant square   5./6. move counters (ignored)
+    //   3. castling rights   4. en passant square   5. half-moves since capture/pawn move
+    //   6. move number (ignored)
     public Board(string fen)
     {
         string[] parts = fen.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -110,6 +111,10 @@ public partial class Board
         if (ep.Length == 2 && ep[0] is >= 'a' and <= 'h' && ep[1] is '3' or '6')
             enPassantSquare = ParseSquare(ep);
 
+        // Half-moves since the last capture or pawn move (for the 50-move rule).
+        if (parts.Length > 4 && int.TryParse(parts[4], out int clock) && clock >= 0)
+            halfmoveClock = clock;
+
         hash = ComputeHash();
     }
 
@@ -122,10 +127,12 @@ public partial class Board
         blackKing = other.blackKing;
         castlingRights = other.castlingRights;
         enPassantSquare = other.enPassantSquare;
+        halfmoveClock = other.halfmoveClock;
         hash = other.hash;
         UseNullMovePruning = other.UseNullMovePruning;
         UseLateMoveReductions = other.UseLateMoveReductions;
         history.AddRange(other.history);
+        gameHashes.AddRange(other.gameHashes);
     }
 
     // An independent copy: changing the copy never changes this board.
@@ -186,8 +193,16 @@ public partial class Board
     // Is the game over, and how?
     public GameStatus GetStatus()
     {
-        if (HasLegalMove()) return GameStatus.InProgress;
-        return InCheck() ? GameStatus.Checkmate : GameStatus.Stalemate;
+        if (!HasLegalMove())
+            return InCheck() ? GameStatus.Checkmate : GameStatus.Stalemate;
+
+        if (halfmoveClock >= 100) return GameStatus.FiftyMoveDraw;
+
+        // Third time this position appears: it happened twice before.
+        // (Equal hash = same pieces, side to move, castling and en passant rights.)
+        if (gameHashes.Count(h => h == hash) >= 2) return GameStatus.RepetitionDraw;
+
+        return GameStatus.InProgress;
     }
 
     // All legal moves as text, e.g. "e2e4".
@@ -213,7 +228,17 @@ public partial class Board
 
     // Everything Play() changes that Undo() cannot work out from the move alone.
     // Undo simply puts these values back.
-    private readonly record struct UndoInfo(char Captured, int CastlingRights, int EnPassant, ulong Hash);
+    private readonly record struct UndoInfo(char Captured, int CastlingRights, int EnPassant, int HalfmoveClock, ulong Hash);
+
+    // ---------------- draw rules ----------------
+
+    // Half-moves since the last capture or pawn move. At 100 (50 moves each)
+    // the game is a draw. Also: positions before the last capture or pawn
+    // move can never come back, so repetition checks only look that far.
+    private int halfmoveClock;
+
+    // Hashes of all positions of the game BEFORE the current one, oldest first.
+    private readonly List<ulong> gameHashes = new();
 
     // Every move played with MakeMove, so it can be undone.
     private readonly List<(int Move, UndoInfo Undo)> history = new();
@@ -232,6 +257,7 @@ public partial class Board
             wanted = legal.FirstOrDefault(m => MoveName(m) == move + "q", NoMove);
         if (wanted == NoMove) return false;
 
+        gameHashes.Add(hash);
         history.Add((wanted, Play(wanted)));
         return true;
     }
@@ -243,6 +269,7 @@ public partial class Board
 
         var (move, undo) = history[^1];
         history.RemoveAt(history.Count - 1);
+        gameHashes.RemoveAt(gameHashes.Count - 1);
         Undo(move, undo);
         return true;
     }
@@ -259,7 +286,10 @@ public partial class Board
         int capturedSquare = enPassant ? Index(to % 8, from / 8) : to;
         char captured = squares[capturedSquare];
 
-        var undo = new UndoInfo(captured, castlingRights, enPassantSquare, hash);
+        var undo = new UndoInfo(captured, castlingRights, enPassantSquare, halfmoveClock, hash);
+
+        bool pawnMove = piece == 'P' || piece == 'p';
+        halfmoveClock = pawnMove || captured != '.' ? 0 : halfmoveClock + 1;
 
         // Promotion: a different piece arrives than the pawn that left.
         char placed = Promotion(move) != 0 ? PromotedPiece(move, WhiteToMove) : piece;
@@ -287,7 +317,7 @@ public partial class Board
         // A pawn double step makes en passant possible for ONE move:
         // remember the square it jumped over. Any other move clears it.
         if (enPassantSquare != NoSquare) hash ^= EnPassantKeys[enPassantSquare % 8];
-        bool doubleStep = (piece == 'P' || piece == 'p') && Math.Abs(to - from) == 16;
+        bool doubleStep = pawnMove && Math.Abs(to - from) == 16;
         enPassantSquare = doubleStep ? (from + to) / 2 : NoSquare;
         if (enPassantSquare != NoSquare) hash ^= EnPassantKeys[enPassantSquare % 8];
 
@@ -325,6 +355,7 @@ public partial class Board
 
         castlingRights = undo.CastlingRights;
         enPassantSquare = undo.EnPassant;
+        halfmoveClock = undo.HalfmoveClock;
         hash = undo.Hash;
         WhiteToMove = !WhiteToMove;
     }
@@ -333,9 +364,10 @@ public partial class Board
 
     // The side to move "passes". Not a legal chess move: the search uses it
     // to ask "what if the opponent could move twice?" (null-move pruning).
-    private (int EnPassant, ulong Hash) PlayNullMove()
+    private (int EnPassant, int HalfmoveClock, ulong Hash) PlayNullMove()
     {
-        var saved = (enPassantSquare, hash);
+        var saved = (enPassantSquare, halfmoveClock, hash);
+        halfmoveClock = 0;                            // repetition checks must not look back past a pass
         if (enPassantSquare != NoSquare)              // a pass also ends the en passant chance
         {
             hash ^= EnPassantKeys[enPassantSquare % 8];
@@ -346,9 +378,10 @@ public partial class Board
         return saved;
     }
 
-    private void UndoNullMove((int EnPassant, ulong Hash) saved)
+    private void UndoNullMove((int EnPassant, int HalfmoveClock, ulong Hash) saved)
     {
         enPassantSquare = saved.EnPassant;
+        halfmoveClock = saved.HalfmoveClock;
         hash = saved.Hash;
         WhiteToMove = !WhiteToMove;
     }

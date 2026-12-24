@@ -28,6 +28,7 @@ public partial class Board
     {
         cancelToken = token;
         NodesSearched = 0;
+        pathHashes[0] = hash;                         // the root of the search
         if (moveBuffers == null)
         {
             moveBuffers = new int[MaxPly + 1][];
@@ -163,6 +164,14 @@ public partial class Board
 
         if (ply >= MaxPly) return (Evaluate(), NoLine);   // safety net, never reached in practice
 
+        // Draws: 50-move rule, or a position that already happened (in the
+        // game or earlier in this line). If repeating once is good for one
+        // side, it can repeat again, so a repeated position is scored as a
+        // draw right away. Not at the root: there we must pick a move.
+        pathHashes[ply] = hash;
+        if (ply > 0 && (halfmoveClock >= 100 || IsRepetition(ply)))
+            return (0, NoLine);
+
         // Check extension: when in check, search one ply deeper. There are
         // only a few replies to a check, so this is cheap, and it means a
         // check at the last ply is always answered (so mates are not missed).
@@ -272,6 +281,34 @@ public partial class Board
 
         if (bestMove != NoMove) StoreHashMove(positionKey, bestMove);
         return (alpha, bestLine);
+    }
+
+    // ---------------- repetitions ----------------
+
+    // pathHashes[p] = hash of the position at ply p of the line being searched.
+    private readonly ulong[] pathHashes = new ulong[MaxPly + 2];
+
+    // Did the current position (at `ply`) occur before?
+    // Only every 2nd position can be equal (same side to move), and only
+    // since the last capture or pawn move (halfmoveClock), so few are checked.
+    // Positions before the root are in gameHashes: ply -1 is the last one.
+    private bool IsRepetition(int ply)
+    {
+        for (int back = 2; back <= halfmoveClock; back += 2)
+        {
+            int earlier = ply - back;
+            if (earlier >= 0)
+            {
+                if (pathHashes[earlier] == hash) return true;
+            }
+            else
+            {
+                int index = gameHashes.Count + earlier;
+                if (index < 0) break;
+                if (gameHashes[index] == hash) return true;
+            }
+        }
+        return false;
     }
 
     // ---------------- late move reductions ----------------

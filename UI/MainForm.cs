@@ -147,6 +147,8 @@ public class MainForm : Form
         {
             GameStatus.Checkmate => $"Checkmate! {other} wins",
             GameStatus.Stalemate => "Stalemate: draw",
+            GameStatus.RepetitionDraw => "Draw by repetition",
+            GameStatus.FiftyMoveDraw => "Draw by the 50-move rule",
             _ when board.InCheck() => $"{side} to move: check!",
             _ => $"{side} to move",
         };
@@ -175,9 +177,13 @@ public class MainForm : Form
             analysisCts = null;
             cts.Dispose();
             analysisHeader.Text = "Analysis";
-            analysisBox.Text = status == GameStatus.Checkmate
-                ? "Checkmate: no legal moves."
-                : "Stalemate: no legal moves, the game is a draw.";
+            analysisBox.Text = status switch
+            {
+                GameStatus.Checkmate => "Checkmate: no legal moves.",
+                GameStatus.Stalemate => "Stalemate: no legal moves, the game is a draw.",
+                GameStatus.RepetitionDraw => "The same position appeared three times: draw.",
+                _ => "50 moves each without a capture or pawn move: draw.",
+            };
             UpdateButtons();
             return;
         }
