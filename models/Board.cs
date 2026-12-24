@@ -214,45 +214,52 @@ public class Board
         return WhiteToMove ? score : -score;
     }
 
-    private int Search(int depth, int alpha, int beta)
+    // Mate scores are counted from the root: being mated "now" (at the root)
+    // is -MateScore, being mated after `ply` half-moves is -MateScore + ply.
+    // So a faster mate is a bigger number for the winner, and the score alone
+    // tells us how far away the mate is (needed for "mate in N").
+    public const int MateScore = 100000;
+    private const int Infinity = 1000000;
+
+    // Negamax with alpha-beta.
+    // Returns the score from the side to move's point of view together with
+    // the principal variation (PV): the line both sides are expected to play.
+    // ply = how many half-moves we are away from the root position.
+    private (int Score, List<string> Line) Search(int depth, int ply, int alpha, int beta)
     {
         var moves = GenerateMoves();
 
-        if (moves.Count == 0)
-            return InCheck() ? -100000 - depth : 0;  // prefer faster mates
+        if (moves.Count == 0)                         // checkmate or stalemate
+            return (InCheck() ? -MateScore + ply : 0, new List<string>());
 
         if (depth == 0)
-            return Evaluate();
+            return (Evaluate(), new List<string>());
+
+        var bestLine = new List<string>();
 
         foreach (var move in moves)
         {
             char captured = Play(move);
-            int score = -Search(depth - 1, -beta, -alpha);
+            var (childScore, childLine) = Search(depth - 1, ply + 1, -beta, -alpha);
             Undo(move, captured);
+            int score = -childScore;
 
-            if (score >= beta) return beta;   // cut: opponent avoids this line
-            if (score > alpha) alpha = score;
-        }
-        return alpha;
-    }
+            if (score >= beta)                        // cut: opponent avoids this line
+                return (beta, new List<string>());
 
-    public string FindBestMove(int depth)
-    {
-        string bestMove = "";
-        int alpha = -1000000;
-
-        foreach (var move in GenerateMoves())
-        {
-            char captured = Play(move);
-            int score = -Search(depth - 1, -1000000, -alpha);
-            Undo(move, captured);
-
-            if (score > alpha)
+            if (score > alpha)                        // new best move: keep its line
             {
                 alpha = score;
-                bestMove = move;
+                bestLine = [move, .. childLine];
             }
         }
-        return bestMove;
+        return (alpha, bestLine);
     }
+
+    // Best score (side to move's point of view) and the principal variation.
+    public (int Score, List<string> Line) FindBestLine(int depth) =>
+        Search(depth, 0, -Infinity, Infinity);
+
+    public string FindBestMove(int depth) =>
+        FindBestLine(depth).Line.FirstOrDefault() ?? "";
 }

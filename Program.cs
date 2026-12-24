@@ -12,9 +12,10 @@ while (true)
 
     if (!board.WhiteToMove)
     {
-        string reply = board.FindBestMove(4);
-        Console.WriteLine($"Engine plays {reply}");
-        board.MakeMove(reply);
+        var (score, line) = board.FindBestLine(4);
+        Console.WriteLine($"Engine plays {line[0]}  (score {score / 100.0:+0.00;-0.00;0.00} for Black, " +
+                          $"expected line: {string.Join(" ", line)})");
+        board.MakeMove(line[0]);
         continue;
     }
 
