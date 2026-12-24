@@ -11,6 +11,7 @@ public partial class Board
     private static readonly ulong[,] PieceSquareKeys = new ulong[12, 64];
     private static readonly ulong BlackToMoveKey;
     private static readonly ulong[] CastlingKeys = new ulong[16];   // one per rights combination
+    private static readonly ulong[] EnPassantKeys = new ulong[8];   // one per file
 
     // 'P','N','B','R','Q','K' -> 0..5, black pieces -> 6..11 (a lookup by char code).
     private static readonly int[] PieceIndex = new int[128];
@@ -27,6 +28,8 @@ public partial class Board
         BlackToMoveKey = (ulong)random.NextInt64();
         for (int i = 0; i < CastlingKeys.Length; i++)
             CastlingKeys[i] = (ulong)random.NextInt64();
+        for (int i = 0; i < EnPassantKeys.Length; i++)
+            EnPassantKeys[i] = (ulong)random.NextInt64();
     }
 
     private static ulong Key(char piece, int square) => PieceSquareKeys[PieceIndex[piece], square];
@@ -42,13 +45,15 @@ public partial class Board
             if (squares[square] != '.') h ^= Key(squares[square], square);
         if (!WhiteToMove) h ^= BlackToMoveKey;
         h ^= CastlingKeys[castlingRights];
+        if (enPassantSquare != NoSquare) h ^= EnPassantKeys[enPassantSquare % 8];
         return h;
     }
 
-    // A piece moves (and maybe captures), and the side to move changes.
-    private void UpdateHash(char piece, int from, int to, char captured)
+    // A piece moves (and maybe captures on capturedSquare, which is only
+    // different from `to` for en passant), and the side to move changes.
+    private void UpdateHash(char piece, int from, int to, char captured, int capturedSquare)
     {
         hash ^= Key(piece, from) ^ Key(piece, to) ^ BlackToMoveKey;
-        if (captured != '.') hash ^= Key(captured, to);
+        if (captured != '.') hash ^= Key(captured, capturedSquare);
     }
 }

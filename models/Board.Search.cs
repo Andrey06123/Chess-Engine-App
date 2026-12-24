@@ -102,6 +102,8 @@ public partial class Board
         if (move == hashMove) return 10_000_000;
 
         char victim = squares[To(move)];
+        if (IsEnPassant(squares[From(move)], From(move), To(move), enPassantSquare))
+            victim = 'p';                             // en passant captures a pawn
         if (victim != '.')
             return 1_000_000 + PieceValue(victim) * 1024 - PieceValue(squares[From(move)]);
 

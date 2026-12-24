@@ -54,6 +54,17 @@ public partial class Board
     private static (int RookFrom, int RookTo) CastlingRook(int kingFrom, int kingTo) =>
         kingTo > kingFrom ? (kingFrom + 3, kingFrom + 1) : (kingFrom - 4, kingFrom - 1);
 
+    // ---------------- en passant ----------------
+    // After a pawn double step, the square it jumped over (e.g. e3 after
+    // e2e4). The opponent may capture "in passing" onto it, but only on the
+    // very next move. NoSquare when there is none.
+    private const int NoSquare = -1;
+    private int enPassantSquare = NoSquare;
+
+    // A pawn moving diagonally onto the en passant square.
+    private static bool IsEnPassant(char piece, int from, int to, int enPassant) =>
+        (piece == 'P' || piece == 'p') && to == enPassant && from % 8 != to % 8;
+
     public Board() : this(StartFen) { }
 
     // Sets up any position from FEN, the standard text format, e.g.
@@ -94,6 +105,11 @@ public partial class Board
         if (castling.Contains('k') && squares[E8] == 'k' && squares[H8] == 'r') castlingRights |= BlackKingSide;
         if (castling.Contains('q') && squares[E8] == 'k' && squares[A8] == 'r') castlingRights |= BlackQueenSide;
 
+        // En passant square: "-" or e.g. "e3" (only possible on rank 3 or 6).
+        string ep = parts.Length > 3 ? parts[3] : "-";
+        if (ep.Length == 2 && ep[0] is >= 'a' and <= 'h' && ep[1] is '3' or '6')
+            enPassantSquare = ParseSquare(ep);
+
         hash = ComputeHash();
     }
 
@@ -105,6 +121,7 @@ public partial class Board
         whiteKing = other.whiteKing;
         blackKing = other.blackKing;
         castlingRights = other.castlingRights;
+        enPassantSquare = other.enPassantSquare;
         hash = other.hash;
         history.AddRange(other.history);
     }
@@ -177,7 +194,7 @@ public partial class Board
 
     // Everything Play() changes that Undo() cannot work out from the move alone.
     // Undo simply puts these values back.
-    private readonly record struct UndoInfo(char Captured, int CastlingRights, ulong Hash);
+    private readonly record struct UndoInfo(char Captured, int CastlingRights, int EnPassant, ulong Hash);
 
     // Every move played with MakeMove, so it can be undone.
     private readonly List<(int Move, UndoInfo Undo)> history = new();
@@ -211,14 +228,21 @@ public partial class Board
     {
         int from = From(move), to = To(move);
         char piece = squares[from];
-        char captured = squares[to];
-        var undo = new UndoInfo(captured, castlingRights, hash);
 
+        // En passant: the captured pawn is NOT on the target square but
+        // beside us, on our starting rank and the target's file.
+        bool enPassant = IsEnPassant(piece, from, to, enPassantSquare);
+        int capturedSquare = enPassant ? Index(to % 8, from / 8) : to;
+        char captured = squares[capturedSquare];
+
+        var undo = new UndoInfo(captured, castlingRights, enPassantSquare, hash);
+
+        squares[capturedSquare] = '.';
         squares[to] = piece;
         squares[from] = '.';
         if (piece == 'K') whiteKing = to;
         else if (piece == 'k') blackKing = to;
-        UpdateHash(piece, from, to, captured);
+        UpdateHash(piece, from, to, captured, capturedSquare);
 
         if (IsCastling(piece, from, to))              // the rook jumps over the king
         {
@@ -233,6 +257,13 @@ public partial class Board
         hash ^= CastlingKeys[castlingRights] ^ CastlingKeys[newRights];
         castlingRights = newRights;
 
+        // A pawn double step makes en passant possible for ONE move:
+        // remember the square it jumped over. Any other move clears it.
+        if (enPassantSquare != NoSquare) hash ^= EnPassantKeys[enPassantSquare % 8];
+        bool doubleStep = (piece == 'P' || piece == 'p') && Math.Abs(to - from) == 16;
+        enPassantSquare = doubleStep ? (from + to) / 2 : NoSquare;
+        if (enPassantSquare != NoSquare) hash ^= EnPassantKeys[enPassantSquare % 8];
+
         WhiteToMove = !WhiteToMove;
         return undo;
     }
@@ -243,7 +274,15 @@ public partial class Board
         char piece = squares[to];
 
         squares[from] = piece;
-        squares[to] = undo.Captured;
+        if (IsEnPassant(piece, from, to, undo.EnPassant))
+        {
+            squares[to] = '.';
+            squares[Index(to % 8, from / 8)] = undo.Captured;   // the pawn comes back beside us
+        }
+        else
+        {
+            squares[to] = undo.Captured;
+        }
         if (piece == 'K') whiteKing = from;
         else if (piece == 'k') blackKing = from;
 
@@ -255,6 +294,7 @@ public partial class Board
         }
 
         castlingRights = undo.CastlingRights;
+        enPassantSquare = undo.EnPassant;
         hash = undo.Hash;
         WhiteToMove = !WhiteToMove;
     }

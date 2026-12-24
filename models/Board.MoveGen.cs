@@ -237,7 +237,8 @@ public partial class Board
             if (targetFile < 0 || targetFile > 7) continue;
 
             int to = Index(targetFile, nextRank);
-            if (IsEnemyPiece(squares[to])) moves[count++] = Move(from, to);
+            if (IsEnemyPiece(squares[to]) || to == enPassantSquare)   // normal or en passant capture
+                moves[count++] = Move(from, to);
         }
         return count;
     }
