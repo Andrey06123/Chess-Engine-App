@@ -20,6 +20,40 @@ public partial class Board
 
     public bool WhiteToMove { get; private set; } = true;
 
+    // ---------------- castling rights ----------------
+    // One bit each. A right is lost forever when the king or that rook moves
+    // (or the rook is captured), even if it later comes back.
+    private const int WhiteKingSide = 1, WhiteQueenSide = 2, BlackKingSide = 4, BlackQueenSide = 8;
+    private int castlingRights;
+
+    private static readonly int E1 = Index(4, 0), A1 = Index(0, 0), H1 = Index(7, 0);
+    private static readonly int E8 = Index(4, 7), A8 = Index(0, 7), H8 = Index(7, 7);
+
+    // castlingRights &= CastlingMask[from] & CastlingMask[to] after every move:
+    // a move from or to a king/rook start square clears the rights that need it.
+    private static readonly int[] CastlingMask = BuildCastlingMask();
+
+    private static int[] BuildCastlingMask()
+    {
+        var mask = new int[64];
+        Array.Fill(mask, 15);
+        mask[Index(4, 0)] = ~(WhiteKingSide | WhiteQueenSide) & 15;   // e1
+        mask[Index(0, 0)] = ~WhiteQueenSide & 15;                     // a1
+        mask[Index(7, 0)] = ~WhiteKingSide & 15;                      // h1
+        mask[Index(4, 7)] = ~(BlackKingSide | BlackQueenSide) & 15;   // e8
+        mask[Index(0, 7)] = ~BlackQueenSide & 15;                     // a8
+        mask[Index(7, 7)] = ~BlackKingSide & 15;                      // h8
+        return mask;
+    }
+
+    // Is this a castling move? Only the king ever moves two files.
+    private bool IsCastling(char piece, int from, int to) =>
+        (piece == 'K' || piece == 'k') && Math.Abs(to - from) == 2;
+
+    // Where the rook goes when castling: h-rook to f, a-rook to d.
+    private static (int RookFrom, int RookTo) CastlingRook(int kingFrom, int kingTo) =>
+        kingTo > kingFrom ? (kingFrom + 3, kingFrom + 1) : (kingFrom - 4, kingFrom - 1);
+
     public Board() : this(StartFen) { }
 
     // Sets up any position from FEN, the standard text format, e.g.
@@ -52,6 +86,14 @@ public partial class Board
         if (whiteKing < 0 || blackKing < 0)
             throw new ArgumentException("FEN must have both kings", nameof(fen));
 
+        // Castling: "KQkq", "-", ... A right only counts if king and rook
+        // really stand on their start squares (protects against bad FENs).
+        string castling = parts.Length > 2 ? parts[2] : "-";
+        if (castling.Contains('K') && squares[E1] == 'K' && squares[H1] == 'R') castlingRights |= WhiteKingSide;
+        if (castling.Contains('Q') && squares[E1] == 'K' && squares[A1] == 'R') castlingRights |= WhiteQueenSide;
+        if (castling.Contains('k') && squares[E8] == 'k' && squares[H8] == 'r') castlingRights |= BlackKingSide;
+        if (castling.Contains('q') && squares[E8] == 'k' && squares[A8] == 'r') castlingRights |= BlackQueenSide;
+
         hash = ComputeHash();
     }
 
@@ -62,6 +104,7 @@ public partial class Board
         WhiteToMove = other.WhiteToMove;
         whiteKing = other.whiteKing;
         blackKing = other.blackKing;
+        castlingRights = other.castlingRights;
         hash = other.hash;
         history.AddRange(other.history);
     }
@@ -134,7 +177,7 @@ public partial class Board
 
     // Everything Play() changes that Undo() cannot work out from the move alone.
     // Undo simply puts these values back.
-    private readonly record struct UndoInfo(char Captured, ulong Hash);
+    private readonly record struct UndoInfo(char Captured, int CastlingRights, ulong Hash);
 
     // Every move played with MakeMove, so it can be undone.
     private readonly List<(int Move, UndoInfo Undo)> history = new();
@@ -169,14 +212,27 @@ public partial class Board
         int from = From(move), to = To(move);
         char piece = squares[from];
         char captured = squares[to];
-        var undo = new UndoInfo(captured, hash);
+        var undo = new UndoInfo(captured, castlingRights, hash);
 
         squares[to] = piece;
         squares[from] = '.';
         if (piece == 'K') whiteKing = to;
         else if (piece == 'k') blackKing = to;
-
         UpdateHash(piece, from, to, captured);
+
+        if (IsCastling(piece, from, to))              // the rook jumps over the king
+        {
+            var (rookFrom, rookTo) = CastlingRook(from, to);
+            char rook = squares[rookFrom];
+            squares[rookTo] = rook;
+            squares[rookFrom] = '.';
+            hash ^= Key(rook, rookFrom) ^ Key(rook, rookTo);
+        }
+
+        int newRights = castlingRights & CastlingMask[from] & CastlingMask[to];
+        hash ^= CastlingKeys[castlingRights] ^ CastlingKeys[newRights];
+        castlingRights = newRights;
+
         WhiteToMove = !WhiteToMove;
         return undo;
     }
@@ -191,6 +247,14 @@ public partial class Board
         if (piece == 'K') whiteKing = from;
         else if (piece == 'k') blackKing = from;
 
+        if (IsCastling(piece, from, to))              // put the rook back too
+        {
+            var (rookFrom, rookTo) = CastlingRook(from, to);
+            squares[rookFrom] = squares[rookTo];
+            squares[rookTo] = '.';
+        }
+
+        castlingRights = undo.CastlingRights;
         hash = undo.Hash;
         WhiteToMove = !WhiteToMove;
     }

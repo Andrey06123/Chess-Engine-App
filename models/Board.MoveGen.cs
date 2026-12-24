@@ -136,7 +136,10 @@ public partial class Board
             switch (char.ToUpper(piece))
             {
                 case 'N': count = AddJumps(moves, count, from, KnightTargets[from], capturesOnly); break;
-                case 'K': count = AddJumps(moves, count, from, KingTargets[from], capturesOnly); break;
+                case 'K':
+                    count = AddJumps(moves, count, from, KingTargets[from], capturesOnly);
+                    if (!capturesOnly) count = AddCastling(moves, count, from);
+                    break;
                 case 'B': count = AddSlides(moves, count, from, 4, 8, capturesOnly); break;
                 case 'R': count = AddSlides(moves, count, from, 0, 4, capturesOnly); break;
                 case 'Q': count = AddSlides(moves, count, from, 0, 8, capturesOnly); break;
@@ -174,6 +177,37 @@ public partial class Board
                 break;                                      // any piece ends the slide
             }
         }
+        return count;
+    }
+
+    // Castling is written as the king's move: e1g1, e1c1, e8g8, e8c8.
+    // Conditions:
+    //  - the right still exists (so king and rook have never moved)
+    //  - the squares between king and rook are empty
+    //  - the king is not in check, and does not pass over an attacked square
+    // The square the king lands on is checked afterwards, like for every move.
+    private int AddCastling(int[] moves, int count, int from)
+    {
+        bool white = WhiteToMove;
+        if (from != (white ? E1 : E8)) return count;
+
+        int kingSide = white ? WhiteKingSide : BlackKingSide;
+        int queenSide = white ? WhiteQueenSide : BlackQueenSide;
+        if ((castlingRights & (kingSide | queenSide)) == 0) return count;
+
+        bool enemy = !white;
+        if (IsAttacked(from, enemy)) return count;            // no castling out of check
+
+        if ((castlingRights & kingSide) != 0
+            && squares[from + 1] == '.' && squares[from + 2] == '.'
+            && !IsAttacked(from + 1, enemy))
+            moves[count++] = Move(from, from + 2);
+
+        if ((castlingRights & queenSide) != 0
+            && squares[from - 1] == '.' && squares[from - 2] == '.' && squares[from - 3] == '.'
+            && !IsAttacked(from - 1, enemy))
+            moves[count++] = Move(from, from - 2);
+
         return count;
     }
 
