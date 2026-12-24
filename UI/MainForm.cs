@@ -30,6 +30,19 @@ public class MainForm : Form
         Width = 60,
     };
 
+    // Which side the computer plays by itself.
+    private enum ComputerSide { Nobody, Black, White, Both }
+
+    private readonly ComboBox computerSelector = new()
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList,
+        Width = 90,
+    };
+
+    // A computer move is shown no sooner than this after the position
+    // appeared, so you can follow the game (also computer vs computer).
+    private const int MinimumAutoMoveMs = 400;
+
     private readonly Label statusLabel = new()
     {
         AutoSize = true,
@@ -64,6 +77,8 @@ public class MainForm : Form
     private bool analysisFinished;                     // reached the selected depth?
     private bool engineMovePending;                    // "Engine move" waits for the search
     private GameStatus status;                         // of the shown position
+    private int positionVersion;                       // +1 on every position change
+    private readonly System.Diagnostics.Stopwatch positionClock = new();   // since the last change
 
     public MainForm()
     {
@@ -72,14 +87,65 @@ public class MainForm : Form
         MinimumSize = new Size(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
 
+        computerSelector.Items.AddRange(Enum.GetValues<ComputerSide>().Cast<object>().ToArray());
+        computerSelector.SelectedItem = ComputerSide.Nobody;
+
         BuildLayout();
 
         boardView.MoveChosen += OnMoveChosen;
         newGameButton.Click += (_, _) => { board = new Board(); PositionChanged(); };
-        undoButton.Click += (_, _) => { if (board.UndoMove()) PositionChanged(); };
+        undoButton.Click += (_, _) => OnUndoClick();
         flipButton.Click += (_, _) => boardView.Flipped = !boardView.Flipped;
         engineMoveButton.Click += (_, _) => OnEngineMoveClick();
         depthSelector.ValueChanged += (_, _) => StartAnalysis();   // new depth: restart
+        computerSelector.SelectedIndexChanged += (_, _) => OnComputerSideChanged();
+    }
+
+    // ---------------- computer opponent ----------------
+
+    private ComputerSide Computer => (ComputerSide)computerSelector.SelectedItem!;
+
+    private bool IsComputerSide(bool white) =>
+        Computer == ComputerSide.Both || Computer == (white ? ComputerSide.White : ComputerSide.Black);
+
+    private bool ComputerToMove => status == GameStatus.InProgress && IsComputerSide(board.WhiteToMove);
+
+    private void OnComputerSideChanged()
+    {
+        // Put the human's pieces at the bottom.
+        if (Computer == ComputerSide.White) boardView.Flipped = true;
+        else if (Computer == ComputerSide.Black) boardView.Flipped = false;
+
+        if (!ComputerToMove) engineMovePending = false;  // e.g. switched to "Nobody" while it thought
+        UpdateTurn();
+    }
+
+    // Called whenever the position or the computer's side changes.
+    // On the computer's turn: request an engine move (it is played when the
+    // analysis reaches the selected depth) and keep the human's hands off the board.
+    private void UpdateTurn()
+    {
+        boardView.Enabled = !ComputerToMove;
+        statusLabel.Text = StatusText();
+
+        if (ComputerToMove && !engineMovePending)
+        {
+            engineMovePending = true;
+            if (analysisFinished) PlayEngineMoveSoon();
+        }
+        UpdateButtons();
+    }
+
+    // Against the computer, Undo also takes back the computer's reply,
+    // otherwise the computer would just play it again.
+    private void OnUndoClick()
+    {
+        if (!board.UndoMove()) return;
+
+        if (Computer is ComputerSide.White or ComputerSide.Black)
+            while (IsComputerSide(board.WhiteToMove) && board.UndoMove()) { }
+
+        PositionChanged();
     }
 
     // Start the first analysis once the window is on screen.
@@ -103,6 +169,8 @@ public class MainForm : Form
         var depthRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         depthRow.Controls.Add(new Label { Text = "Depth:", AutoSize = true, Margin = new Padding(3, 7, 3, 3) });
         depthRow.Controls.Add(depthSelector);
+        depthRow.Controls.Add(new Label { Text = "Computer plays:", AutoSize = true, Margin = new Padding(12, 7, 3, 3) });
+        depthRow.Controls.Add(computerSelector);
 
         sidePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // buttons
         sidePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));     // depth
@@ -135,18 +203,20 @@ public class MainForm : Form
     // Everything that must happen after the position on screen changed.
     private void PositionChanged()
     {
+        positionVersion++;
+        positionClock.Restart();
         engineMovePending = false;           // a pending engine move was for the old position
         boardView.Position = board;          // also clears the selection
         status = board.GetStatus();
-        statusLabel.Text = StatusText();
         StartAnalysis();
+        UpdateTurn();                        // the computer's turn? then it starts thinking
     }
 
     private string StatusText()
     {
         string side = board.WhiteToMove ? "White" : "Black";
         string other = board.WhiteToMove ? "Black" : "White";
-        return status switch
+        string text = status switch
         {
             GameStatus.Checkmate => $"Checkmate! {other} wins",
             GameStatus.Stalemate => "Stalemate: draw",
@@ -155,6 +225,7 @@ public class MainForm : Form
             _ when board.InCheck() => $"{side} to move: check!",
             _ => $"{side} to move",
         };
+        return ComputerToMove ? text + " (computer thinking...)" : text;
     }
 
     // ---------------- background analysis ----------------
@@ -204,6 +275,7 @@ public class MainForm : Form
             if (cts != analysisCts) return;              // from an old search
             latestLines = result.Lines;
             ShowAnalysis(result, depth);
+            UpdateButtons();                             // "Play now" becomes possible
         });
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -220,7 +292,7 @@ public class MainForm : Form
             if (cts != analysisCts) return;              // replaced meanwhile
             latestLines = lines;
             analysisFinished = true;
-            if (engineMovePending) PlayEngineMove();
+            if (engineMovePending) PlayEngineMoveSoon();
             else UpdateButtons();
         }
         catch (OperationCanceledException)
@@ -292,6 +364,19 @@ public class MainForm : Form
         }
         engineMovePending = true;
         UpdateButtons();
+    }
+
+    // Plays the waiting engine move, but a computer move no sooner than
+    // MinimumAutoMoveMs after the position appeared (fast searches would
+    // otherwise make the pieces jump faster than you can follow).
+    private async void PlayEngineMoveSoon()
+    {
+        int version = positionVersion;
+        int wait = ComputerToMove ? MinimumAutoMoveMs - (int)positionClock.ElapsedMilliseconds : 0;
+        if (wait > 0) await Task.Delay(wait);
+
+        if (version != positionVersion || !engineMovePending) return;   // position changed, or cancelled
+        PlayEngineMove();
     }
 
     private void PlayEngineMove()
